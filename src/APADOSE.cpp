@@ -1,7 +1,7 @@
 /*
  * APA-Dose Library - Implementation
  *
- * Version: 3.19.0
+ * Version: 3.19.1
  * Author: kecup@vazac.eu (APA Devices)
  * Date: September 2026
  */
@@ -50,6 +50,19 @@ static void sendCleared(AlarmCallback cb, ApaDoseAlarm prev,
   cb(prev, buf);
 }
 
+// AVR's snprintf has no float support ("%.2f" prints "?"), so numbers go in as text.
+// pH gets 2 decimals, ORP none (whole mV) — both then fit the 19-char messages.
+namespace {
+struct FloatText {
+  char text[12];
+  FloatText(float v, uint8_t decimals) {
+    // Out-of-range input (e.g. a wild setpoint being refused) must not overflow the buffer
+    if (!(fabsf(v) < 100000.0f)) { text[0] = '?'; text[1] = '\0'; }
+    else                         dtostrf(v, 1, decimals, text);
+  }
+};
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
@@ -58,7 +71,7 @@ ApaDose::ApaDose(uint8_t pumpPin, uint16_t eepromAddress)
   : pumpPin(pumpPin),
     pumpMinPWM(50), pumpMaxPWM(255),
     setpoint(PH_SETPOINT_DEFAULT), proportionalBand(PH_BAND_DEFAULT),
-    dosingType(DOSE_PH), phDirection(PH_PLUS),
+    dosingType(DOSE_PH), phDirection(PH_PLUS), defaultPhDirection(PH_PLUS),
     flags{},
     dosingStartTime(0), lastDosingEnd(0),
     filterOffStart(0), externalStopClearedAt(0),
@@ -101,14 +114,18 @@ bool ApaDose::begin(SensorReadCallback sensorReader, FilterCallback filter,
   readSensor        = sensorReader;
   filterPumpRunning = filter;
   maxDailyDoses     = maxDailyDosesLimit;
+  defaultPhDirection = dir;
 
   pinMode(pumpPin, OUTPUT);
   analogWrite(pumpPin, 0);
 
 #if defined(ESP8266) || defined(ESP32)
-  // ESP EEPROM is flash-emulated: allocate a RAM buffer covering this instance's data block.
-  // 512 bytes covers up to ~22 pump instances at the default base address.
-  EEPROM.begin(max(512, eepromBaseAddress + (int)sizeof(ConfigData)));
+  // ESP EEPROM is flash-emulated: a begin() smaller than the stored data cuts the rest off on ESP32.
+  // 600 bytes cover the whole APA address map (APAPUMP, APASENSE sit above this library); an
+  // EEPROM that is already open large enough is left alone.
+  size_t dataEnd = eepromBaseAddress + sizeof(ConfigData);
+  if (dataEnd < APA_GLOBAL_EEPROM_ADDR + 3) dataEnd = APA_GLOBAL_EEPROM_ADDR + 3;
+  if (EEPROM.length() < dataEnd) EEPROM.begin(dataEnd > 600 ? dataEnd : 600);
 #endif
 
   startupBlackoutMinutes = constrain(blackoutMinutes, 0, 60);
@@ -125,8 +142,7 @@ bool ApaDose::begin(SensorReadCallback sensorReader, FilterCallback filter,
   bool orp   = isOrpProfile();
 
   if (!eepromValid) {
-    phDirection = (type == DOSE_PH) ? dir : PH_PLUS;  // direction meaningless for DOSE_CL
-    resetToDefaults();
+    resetToDefaults();  // includes begin()'s direction
     saveConfiguration();
   } else if (loadedType != type) {
     // Type changed: old direction is meaningless for the new type, fall back to the
@@ -329,7 +345,7 @@ void ApaDose::readSensors() {
       // During shock: standard safety band suspended — absolute ORP ceiling is the backstop.
       if (sensorValue > SHOCK_ORP_MAX) {
         char msg[20];
-        snprintf(msg, sizeof(msg), "ORP:%.0f>max", (double)sensorValue);
+        snprintf(msg, sizeof(msg), "ORP:%s>max", FloatText(sensorValue, 0).text);
         triggerAlarm(ALARM_SAFETY_BAND, msg);
       }
     } else if (postShockCooldownEnd > 0 || postShockEndRTC.year != 0) {
@@ -337,8 +353,9 @@ void ApaDose::readSensors() {
     } else {
       if (fabsf(setpoint - sensorValue) >= getEffectiveSafetyBand()) {
         char msg[20];
-        snprintf(msg, sizeof(msg), "OOB:%.2f SP:%.2f",
-                 (double)sensorValue, (double)setpoint);
+        uint8_t dec = isOrpProfile() ? 0 : 2;
+        snprintf(msg, sizeof(msg), "OOB:%.5s SP:%.5s",
+                 FloatText(sensorValue, dec).text, FloatText(setpoint, dec).text);
         triggerAlarm(ALARM_SAFETY_BAND, msg);
       }
     }
@@ -614,8 +631,9 @@ bool ApaDose::collectSample(unsigned long now, char prefix) {
 #ifdef APA_DOSE_DEBUG
   if (onStatusMessage) {
     char msg[20];
-    snprintf(msg, sizeof(msg), "%c%d/%d:%.2f",
-             prefix, feedback.sampleCount, feedback.targetSamples, (double)reading);
+    snprintf(msg, sizeof(msg), "%c%d/%d:%s",
+             prefix, feedback.sampleCount, feedback.targetSamples,
+             FloatText(reading, isOrpProfile() ? 0 : 2).text);
     onStatusMessage(msg);
   }
 #endif
@@ -647,7 +665,7 @@ void ApaDose::manageFeedbackSampling() {
 #ifdef APA_DOSE_DEBUG
       if (onStatusMessage) {
         char msg[20];
-        snprintf(msg, sizeof(msg), "Bavg:%.2f", (double)feedback.valueBeforeDose);
+        snprintf(msg, sizeof(msg), "Bavg:%s", FloatText(feedback.valueBeforeDose, isOrpProfile() ? 0 : 2).text);
         onStatusMessage(msg);
       }
 #endif
@@ -685,7 +703,7 @@ void ApaDose::manageFeedbackSampling() {
 #ifdef APA_DOSE_DEBUG
       if (onStatusMessage) {
         char msg[20];
-        snprintf(msg, sizeof(msg), "Aavg:%.2f", (double)feedback.valueAfterDose);
+        snprintf(msg, sizeof(msg), "Aavg:%s", FloatText(feedback.valueAfterDose, isOrpProfile() ? 0 : 2).text);
         onStatusMessage(msg);
       }
 #endif
@@ -810,8 +828,8 @@ DosingPulse ApaDose::calculateProportionalPulse() {
 #ifdef APA_DOSE_DEBUG
   if (onStatusMessage) {
     char msg[20];
-    snprintf(msg, sizeof(msg), "Err:%.0f%% P:%d D:%lu",
-             (double)errorPercent, pulse.pwmIntensity, pulse.pulseDuration / 1000UL);
+    snprintf(msg, sizeof(msg), "Err:%s%% P:%d D:%lu",
+             FloatText(errorPercent, 0).text, pulse.pwmIntensity, pulse.pulseDuration / 1000UL);
     onStatusMessage(msg);
   }
 #endif
@@ -964,8 +982,9 @@ void ApaDose::evaluateFeedback() {
 
   if (onStatusMessage) {
     char msg[20];
-    snprintf(msg, sizeof(msg), "Fb:%.2f->%.2f %s",
-             (double)feedback.valueBeforeDose, (double)feedback.valueAfterDose,
+    uint8_t dec = isOrpProfile() ? 0 : 2;
+    snprintf(msg, sizeof(msg), "Fb:%.5s->%.5s %s",
+             FloatText(feedback.valueBeforeDose, dec).text, FloatText(feedback.valueAfterDose, dec).text,
              effective ? "OK" : "BAD");
     onStatusMessage(msg);
   }
@@ -1005,8 +1024,9 @@ void ApaDose::checkSafetyConditions() {
 
   if (sensorError >= safetyBand) {
     char msg[20];
-    snprintf(msg, sizeof(msg), "OOB:%.2f SP:%.2f",
-             (double)sensorValue, (double)setpoint);
+    uint8_t dec = isOrpProfile() ? 0 : 2;
+    snprintf(msg, sizeof(msg), "OOB:%.5s SP:%.5s",
+             FloatText(sensorValue, dec).text, FloatText(setpoint, dec).text);
     triggerAlarm(ALARM_SAFETY_BAND, msg);
     return;
   }
@@ -1135,7 +1155,7 @@ bool ApaDose::setProbeSetpoint(float newSetpoint) {
   if (newSetpoint < (orp ? ORP_SETPOINT_MIN : PH_SETPOINT_MIN) ||
       newSetpoint > (orp ? ORP_SETPOINT_MAX : PH_SETPOINT_MAX)) {
     char msg[20];
-    snprintf(msg, sizeof(msg), "Bad SP:%.2f", (double)newSetpoint);
+    snprintf(msg, sizeof(msg), "Bad SP:%s", FloatText(newSetpoint, orp ? 0 : 2).text);
     if (onStatusMessage)       onStatusMessage(msg);
     else if (onAlarmTriggered) onAlarmTriggered(ALARM_INVALID_PARAM, msg);
     return false;
@@ -1151,7 +1171,7 @@ bool ApaDose::setProportionalBand(float newBand) {
   if (newBand < (orp ? ORP_BAND_MIN : PH_BAND_MIN) ||
       newBand > (orp ? ORP_BAND_MAX : PH_BAND_MAX)) {
     char msg[20];
-    snprintf(msg, sizeof(msg), "Bad band:%.2f", (double)newBand);
+    snprintf(msg, sizeof(msg), "Bad band:%.10s", FloatText(newBand, orp ? 0 : 2).text);
     if (onStatusMessage)       onStatusMessage(msg);
     else if (onAlarmTriggered) onAlarmTriggered(ALARM_INVALID_PARAM, msg);
     return false;
@@ -1718,9 +1738,10 @@ bool  ApaDose::isAdaptivePBEnabled() const { return nudgePct > 0; }
 void ApaDose::getSystemStatus(char* buffer, size_t bufferSize) const {
   const char* t = (dosingType == DOSE_CL)  ? "CL" :
                   (phDirection == PH_PLUS) ? "pH+" : "pH-";
+  uint8_t dec = isOrpProfile() ? 0 : 2;
   snprintf(buffer, bufferSize,
-    "Sensor:%.2f SP:%.2f Band:%.2f Type:%s Dosing:%s Alarm:%s",
-    (double)sensorValue, (double)setpoint, (double)proportionalBand,
+    "Sensor:%s SP:%s Band:%s Type:%s Dosing:%s Alarm:%s",
+    FloatText(sensorValue, dec).text, FloatText(setpoint, dec).text, FloatText(proportionalBand, dec).text,
     t,
     flags.dosingActive ? "YES" : "NO",
     flags.alarmActive  ? getAlarmName(alarm.currentAlarm) : "NONE");
@@ -1857,7 +1878,7 @@ void ApaDose::resetToDefaults() {
   bool orp         = isOrpProfile();
   setpoint         = orp ? ORP_SETPOINT_DEFAULT : PH_SETPOINT_DEFAULT;
   proportionalBand = orp ? ORP_BAND_DEFAULT     : PH_BAND_DEFAULT;
-  phDirection      = PH_PLUS;
+  phDirection      = orp ? PH_PLUS : defaultPhDirection;  // direction meaningless for DOSE_CL
   nudgePct         = 0;
   adaptedPB        = 0.0f;
   // EMA learned state cleared — threshold is an integrator value set in setup(), not reset here

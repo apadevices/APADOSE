@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [3.19.1] — 2026-12-10
+
+> **Using an acid (pH-minus) pump? Check its direction after updating.** See the first fix below.
+
+### Fixed
+
+- **An acid pump could be saved as a base pump on its first start.** With no saved settings (new board, erased EEPROM, or settings reset after an update), `begin(..., DOSE_PH, PH_MINUS)` was overwritten by the library default `PH_PLUS`, and that was saved. The pump then dosed acid when pH was too low, and did nothing when it was too high. Up to 3.17.3 this lasted until the next restart; since 3.17.4 it stayed until `setPhDirection()` was called. The first start now uses the direction given to `begin()`.
+  **The update cannot repair a direction that is already saved** (it looks the same as an operator's choice): check `getPhDirection()` or the `Type:` text of `getSystemStatus()`, and call `setPhDirection(PH_MINUS)` once if it is wrong.
+- **`factoryReset()` had the same problem:** it always set `PH_PLUS`. It now goes back to the direction given to `begin()`.
+- **Messages showed `?` instead of numbers on Uno and Mega.** Alarm and status texts (`OOB:`, `ORP:…>max`, `Fb:`, `Bad SP:`, `Bad band:`), `getSystemStatus()` and the `APA_DOSE_DEBUG` messages used `%f`, which AVR's `snprintf` does not support. They now show the real values on every platform. ORP values are whole mV (pH keeps 2 decimals), so ORP messages also fit their 19 characters.
+- **Examples 04, 08 and 10 had the same `?` on the LCD** (pH, ORP, temperature). The two sensor rows were also up to two characters too wide for a 20-column display, or left an old character behind after an alarm; both fixed.
+- **ESP32 / ESP8266: settings of other APA libraries could be lost.** `begin()` opened the EEPROM with 512 bytes; on ESP32 a smaller `EEPROM.begin()` cuts off the data behind it (APAPUMP, APASENSE). It now opens 600 bytes (the whole APA address map) and leaves an EEPROM that is already open large enough alone. Build-tested only.
+
+No API or EEPROM layout change. 1 byte more RAM per pump.
+
 ## [3.19.0] — 2026-10-23
 
 ### Fixed
@@ -293,7 +308,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   permissive terms. Commercial use (selling hardware with this library pre-installed,
   commercial pool maintenance services, integration into products sold to third parties)
   now requires a separate written Commercial License.
-  Contact: **jaroslav@vazac.eu**
+  Contact: **kecup@vazac.eu**
 - Added commercial licensing notice to README.
 
 ---

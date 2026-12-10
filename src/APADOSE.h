@@ -11,7 +11,7 @@
  * - EEPROM persistent storage
  * - Hardware-agnostic callback interface
  *
- * Version: 3.19.0
+ * Version: 3.19.1
  * Author: kecup@vazac.eu (APA Devices)
  * Date: September 2026
  */
@@ -22,17 +22,17 @@
 #include <Arduino.h>
 #include <EEPROM.h>
 
-// Define APA_DOSE_DEBUG (build flag or before this include) to enable per-cycle
+// Define APA_DOSE_DEBUG (build flag, or the line below - not in the sketch) to enable per-cycle
 // diagnostic messages: sample readings, PWM values, pulse timing, feedback result.
 // Disabled by default — saves ~200 bytes flash and eliminates runtime snprintf overhead.
 // Enable in platformio.ini:  build_flags = -D APA_DOSE_DEBUG
 // #define APA_DOSE_DEBUG
 
 // Library version
-#define APA_DOSE_VERSION "3.19.0"
+#define APA_DOSE_VERSION "3.19.1"
 #define APA_DOSE_VERSION_MAJOR 3
 #define APA_DOSE_VERSION_MINOR 19
-#define APA_DOSE_VERSION_PATCH 0
+#define APA_DOSE_VERSION_PATCH 1
 
 // pH sensor profile — hardcoded defaults (stored in flash, never copied to SRAM)
 constexpr float PH_SETPOINT_MIN        = 6.8f;
@@ -294,6 +294,7 @@ private:
   float            proportionalBand;
   ApaDoseType      dosingType;
   ApaDoseDirection phDirection;
+  ApaDoseDirection defaultPhDirection;  // begin()'s direction: used on first boot and by factoryReset()
 
   // Boolean state — 23 flags packed into 3 bytes (vs 23 bytes as individual bools)
   struct {
@@ -607,6 +608,7 @@ public:
   void forceConfigurationSave();
   // Resets per-instance EEPROM fields to type-defaults, stops any active dose/prime/shock, clears alarm.
   // Dead-band (tuning parameter) is cleared. Pool volume (installation parameter) is NOT touched.
+  // pH direction goes back to the one given to begin().
   void factoryReset();
 
   // System-wide static values — call once in setup(); affect all pump instances.

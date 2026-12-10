@@ -1,6 +1,6 @@
 ﻿# APA-Dose Library — API Reference
 
-**Version**: 3.19.0  
+**Version**: 3.19.1  
 **File**: `APADOSE.h` / `APADOSE.cpp`
 
 ---
@@ -171,6 +171,8 @@ bool setDosingType(ApaDoseType newType);
 Changes the chemical type at runtime and loads the matching sensor profile (pH or ORP).
 
 Use this for runtime type changes **after `begin()` has run** — for example, switching from `DOSE_PH` to `DOSE_CL`. To change pH pump direction (acid ↔ base) at runtime, use `setPhDirection()` instead. The type and direction for initial setup are passed as parameters to `begin()`.
+
+**Direction is saved.** `begin()`'s direction is used on the first start, after a type change and by `factoryReset()`. On every later start the saved direction wins, so a change made with `setPhDirection()` is kept. Boards first started with 3.19.0 or older may have saved `PH_PLUS` for an acid pump: check `getPhDirection()` and, if it is wrong, call `setPhDirection(PH_MINUS)` once.
 
 If the current setpoint or band fall outside the new type's valid range, they are automatically reset to that type's defaults and saved to EEPROM.
 
@@ -398,7 +400,7 @@ Resets all EEPROM-stored user settings to their type-default values in a single 
 |-------|-------------|-----------|
 | `setpoint` | pH 7.4 / ORP 700 mV | |
 | `proportionalBand` | pH 1.0 / ORP 100 mV | |
-| `phDirection` | `PH_PLUS` | |
+| `phDirection` | the direction passed to `begin()` | An acid pump must not turn into a base pump (before 3.19.1: always `PH_PLUS`) |
 | `nudgePct` | 0 (adaptive PB disabled) | |
 | `adaptedPB` | 0.0f (learned value discarded) | |
 | `_efficiencyEma` / `_efficiencyCount` / `_lastEfficiencyPct` | 0.0 / 0 / 100 (baseline cleared, ratio reset to 100) | Learned delivery baseline is installation-specific; reset clears history so a fresh baseline builds from the next 3 doses |
@@ -1156,14 +1158,14 @@ static void        printLibraryInfo(); // prints "APA-Dose vX.Y.Z" + "APA Device
 char buf[APA_DOSE_STATUS_BUFFER_SIZE];
 phPump.getSystemStatus(buf, sizeof(buf));
 Serial.println(buf);
-// Sensor:7.42 SP:7.40 Band:1.00 Type:pH- Dosing:NO Alarm:NONE
+// Sensor:7.42 SP:7.40 Band:1.00 Type:pH- Dosing:NO Alarm:NONE   (ORP pumps: whole mV, e.g. Sensor:682)
 ```
 
 ---
 
 ## Debug output (`APA_DOSE_DEBUG`)
 
-Define `APA_DOSE_DEBUG` before the include, or set it as a build flag, to enable per-cycle diagnostic messages routed through the `StatusCallback`:
+Set `APA_DOSE_DEBUG` as a build flag (Arduino IDE: remove the leading `//` from its line in `src/APADOSE.h`; a `#define` in the sketch does not reach the library) to enable per-cycle diagnostic messages routed through the `StatusCallback`:
 
 ```ini
 ; platformio.ini
@@ -1390,7 +1392,7 @@ Address 192+     APA-Dose configuration (this library); sizeof(ConfigData) = 25 
 Address 217+     second pump instance; 242+ third; 267+ fourth (ends at 291)
 ```
 
-Write method: `EEPROM.put()` — works on all supported platforms; ESP8266/ESP32 `EEPROM.begin()` and `EEPROM.commit()` are called automatically.  
+Write method: `EEPROM.put()` — works on all supported platforms; ESP8266/ESP32 `EEPROM.begin()` and `EEPROM.commit()` are called automatically — 600 bytes (the whole APA address map), unless the EEPROM is already open large enough. Any other `EEPROM.begin(size)` in the sketch must use 600 or more; a smaller size can cut off saved data.  
 Validation: 2-byte magic number `0xABCD` + version byte + additive checksum.  
 On invalid EEPROM: factory defaults loaded and written automatically.
 

@@ -213,14 +213,21 @@ bool requiresAck(ApaDoseAlarm type) {
          type == ALARM_DAILY_LIMIT;
 }
 
+// AVR's snprintf cannot print floats ("%.2f" shows "?"), so each number becomes text first.
+// constrain() keeps a wild reading (broken sensor) inside the buffer.
+const char* numText(float value, uint8_t decimals, char* buf) {
+  return dtostrf(constrain(value, -9999.0f, 9999.0f), 1, decimals, buf);   // buf: 12 chars
+}
+
 void updateLCD() {
   char row[21];
+  char a[12], b[12];
 
   // Row 0 — pH
   bool phAlarm = phPump.isAlarmActive();
-  snprintf(row, sizeof(row), "pH:%-5.2f  SP:%.1f %s",
-           cachedpH,
-           phPump.getCurrentSetpoint(),
+  snprintf(row, sizeof(row), "pH:%-5s SP:%s %-4s",
+           numText(cachedpH, 2, a),
+           numText(phPump.getCurrentSetpoint(), 1, b),
            phAlarm                   ? "[!]"
            : phPump.isDosingActive() ? "[D]"
                                      : "[OK]");
@@ -229,9 +236,9 @@ void updateLCD() {
 
   // Row 1 — ORP
   bool clAlarm = clPump.isAlarmActive();
-  snprintf(row, sizeof(row), "ORP:%-5.0fmV SP:%.0f%s",
-           cachedORP,
-           clPump.getCurrentSetpoint(),
+  snprintf(row, sizeof(row), "ORP:%-4smV SP:%s%-3s",
+           numText(cachedORP, 0, a),
+           numText(clPump.getCurrentSetpoint(), 0, b),
            clAlarm                   ? "[!]"
            : clPump.isDosingActive() ? "[D]"
                                      : " OK");
@@ -240,13 +247,13 @@ void updateLCD() {
 
   // Row 2 — water temperature + daily dose counters
   if (phPump.getMaxDailyDoses() > 0 && clPump.getMaxDailyDoses() > 0) {
-    snprintf(row, sizeof(row), "%-4.1f\xDF""C pH:%d/%d CL:%d/%d",
-             waterTemp,
+    snprintf(row, sizeof(row), "%-4s\xDF""C pH:%d/%d CL:%d/%d",
+             numText(waterTemp, 1, a),
              phPump.getDailyDoseCount(), phPump.getMaxDailyDoses(),
              clPump.getDailyDoseCount(), clPump.getMaxDailyDoses());
   } else {
-    snprintf(row, sizeof(row), "%-4.1f\xDF""C  pH:%-2d  CL:%-2d",
-             waterTemp,
+    snprintf(row, sizeof(row), "%-4s\xDF""C  pH:%-2d  CL:%-2d",
+             numText(waterTemp, 1, a),
              phPump.getDailyDoseCount(),
              clPump.getDailyDoseCount());
   }

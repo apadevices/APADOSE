@@ -5,8 +5,8 @@
  * Buzzer sounds on alarm; ACK button silences and resumes dosing.
  *
  * LCD layout (20×4):
- *   Row 0:  pH: 7.23  SP:7.4  [OK]
- *   Row 1:  ORP: 680mV SP:700 [OK]
+ *   Row 0:  pH:7.23  SP:7.4 [OK]
+ *   Row 1:  ORP:680mV SP:700[OK]
  *   Row 2:  pH doses:3/6  CL:8/12
  *   Row 3:  pH:12m CL:rdy rest  (or alarm text; "System normal" when both eligible)
  *
@@ -58,23 +58,30 @@ void onAlarmCleared(ApaDoseAlarm type, const char* msg) {
 
 void onStatus(const char* msg) { /* LCD shows live state — status log not needed here */ }
 
+// AVR's snprintf cannot print floats ("%.2f" shows "?"), so each number becomes text first.
+// constrain() keeps a wild reading (broken sensor) inside the buffer.
+const char* numText(float value, uint8_t decimals, char* buf) {
+  return dtostrf(constrain(value, -9999.0f, 9999.0f), 1, decimals, buf);   // buf: 12 chars
+}
+
 // --- LCD update ---
 void updateLCD() {
   char row[21];
+  char a[12], b[12];
 
   // Row 0 — pH
-  snprintf(row, sizeof(row), "pH:%-5.2f SP:%.1f %s",
-           phPump.getProbeValue(),
-           phPump.getCurrentSetpoint(),
+  snprintf(row, sizeof(row), "pH:%-5s SP:%s %-4s",
+           numText(phPump.getProbeValue(), 2, a),
+           numText(phPump.getCurrentSetpoint(), 1, b),
            phPump.isAlarmActive() ? "[!]" : "[OK]");
   lcd.setCursor(0, 0);
   lcd.print(row);
 
   // Row 1 — ORP / chlorine
-  snprintf(row, sizeof(row), "ORP:%-4.0fmV SP:%.0f%s",
-           clPump.getProbeValue(),
-           clPump.getCurrentSetpoint(),
-           clPump.isAlarmActive() ? " [!]" : " [OK]");
+  snprintf(row, sizeof(row), "ORP:%3smV SP:%s%-4s",
+           numText(clPump.getProbeValue(), 0, a),
+           numText(clPump.getCurrentSetpoint(), 0, b),
+           clPump.isAlarmActive() ? "[!]" : "[OK]");
   lcd.setCursor(0, 1);
   lcd.print(row);
 

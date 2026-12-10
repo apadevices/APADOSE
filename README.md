@@ -7,7 +7,7 @@
 **Autonomous proportional chemical dosing for swimming pool automation**  
 Part of the **APA Devices** product family.
 
-**Version 3.19.0** &nbsp;·&nbsp; AVR &nbsp;·&nbsp; ESP &nbsp;·&nbsp; STM32 &nbsp;·&nbsp; No required dependencies
+**Version 3.19.1** &nbsp;·&nbsp; AVR &nbsp;·&nbsp; ESP &nbsp;·&nbsp; STM32 &nbsp;·&nbsp; No required dependencies
 
 ---
 
@@ -64,7 +64,7 @@ Part of the **APA Devices** product family.
 - **RTC scheduling** — optional: daily counter reset at midnight, dosing window by hour; library works fully without an RTC
 - **Non-blocking** — pure `millis()` state machine; zero `delay()` calls; safe to call every `loop()` iteration alongside any other code
 - **Universal hardware support** — AVR (Uno through Mega), ESP8266, ESP32, STM32 — same source, no `#ifdef` in user code
-- **Minimal footprint** — two-pump sketch: ~22 KB flash / ~877 B RAM on Uno; ~303 B RAM per additional instance; 23 boolean flags packed into 3 bytes; dOFA adds 5 B SRAM + 2 B EEPROM per instance; tank estimation adds 4 B SRAM + 3 B EEPROM per instance; pool volume and dead-band add 2 bytes SRAM total (shared) and 3 bytes EEPROM; `ConfigData` 25 bytes, up to 4 instances from EEPROM address 192
+- **Minimal footprint** — two-pump sketch: ~24 KB flash / ~891 B RAM on Uno; ~303 B RAM per additional instance; 23 boolean flags packed into 3 bytes; dOFA adds 5 B SRAM + 2 B EEPROM per instance; tank estimation adds 4 B SRAM + 3 B EEPROM per instance; pool volume and dead-band add 2 bytes SRAM total (shared) and 3 bytes EEPROM; `ConfigData` 25 bytes, up to 4 instances from EEPROM address 192
 - **No required dependencies** — the library itself needs only `<Arduino.h>` and `<EEPROM.h>`; RTClib (+ Adafruit BusIO) is required only when using an RTC for scheduling — not needed without one
 
 ---
@@ -372,6 +372,9 @@ On first boot (blank EEPROM) the library starts with these built-in defaults. Th
 |-----------|:----------:|:----------------:|
 | Setpoint  | 7.4        | 700 mV           |
 | Band      | 1.0 pH     | 100 mV           |
+| Direction | from `begin()` | — (always raises ORP) |
+
+> **Acid pump (`PH_MINUS`) first started with 3.19.0 or older?** It may have been saved as a base pump, which doses acid when pH is too low. Updating does not change a saved direction: check `getPhDirection()` and, if it is wrong, call `setPhDirection(PH_MINUS)` once.
 
 > **Hardware note:** `PIN_PH_PUMP` must be a PWM-capable pin (marked `~` on Arduino boards). Connect the pump through an N-channel MOSFET or a relay module — the library drives it with `analogWrite()`. A plain relay works too; set `setPumpRange(255, 255)` for on/off mode.
 
@@ -643,7 +646,7 @@ pump.begin(sensorReader, type, dir, blackoutMinutes, maxDailyDoses);
 | 1 | `sensorReader` | `SensorReadCallback` | Yes | — | Callback returning the current sensor value as `float`. Pass `nullptr` for sensor-less pumps (flocculant, algaecide) — proportional dosing is then disabled. |
 | 2 | `filter` | `FilterCallback` | No | *(omitted)* | Callback returning `true` when the filter pump is running. Present only in the full form; omit it by using the no-filter overload. |
 | 3 | `type` | `ApaDoseType` | Yes | — | Chemical type: `DOSE_PH` (pH pump) or `DOSE_CL` (chlorine/ORP pump). Always overwrites the EEPROM-stored value — hardware type is authoritative. |
-| 4 | `dir` | `ApaDoseDirection` | Yes | — | pH dosing direction: `PH_MINUS` (acid, lowers pH) or `PH_PLUS` (base, raises pH). For `DOSE_CL` pumps use `CL_PLUS` — a named alias for `PH_PLUS` that makes intent clear; direction is not used in chlorine control logic. |
+| 4 | `dir` | `ApaDoseDirection` | Yes | — | pH dosing direction: `PH_MINUS` (acid, lowers pH) or `PH_PLUS` (base, raises pH). For `DOSE_CL` pumps use `CL_PLUS` — a named alias for `PH_PLUS` that makes intent clear; direction is not used in chlorine control logic. Used on the first start; after that the saved direction wins — change it with `setPhDirection()`. |
 | 5 | `blackoutMinutes` | `uint8_t` | No | `0` | Startup delay before the first dose, in minutes. Accepted range 0 – 60; 0 disables the blackout. |
 | 6 | `maxDailyDoses` | `uint8_t` | No | `0` | Maximum combined automatic and manual doses per day. 0 = no limit. |
 
@@ -739,19 +742,19 @@ Full API reference: [`docs/API.md`](docs/API.md)
 | Platform | Tested boards | Notes |
 |----------|--------------|-------|
 | **AVR** | Uno, Mega, Nano, Pro Mini | Full support; fits on Uno (32 KB flash / 2 KB SRAM) |
-| **ESP8266** | NodeMCU, Wemos D1 Mini | EEPROM `begin()` / `commit()` handled automatically |
-| **ESP32** | ESP32-DevKit, S2, S3, C3 | EEPROM flash emulation handled automatically |
+| **ESP8266** | NodeMCU, Wemos D1 Mini | EEPROM `begin()` / `commit()` handled automatically; any own `EEPROM.begin(size)` in the sketch must use 600 or more |
+| **ESP32** | ESP32-DevKit, S2, S3, C3 | EEPROM flash emulation handled automatically; any own `EEPROM.begin(size)` in the sketch must use 600 or more |
 | **STM32** | Nucleo, Blue Pill (STM32duino) | Verified on Blue Pill F103C8 (STM32duino) |
 
 Verified build sizes (`examples/basic/02_ph_and_cl` — two-pump sketch, release mode, clean build):
 
 | Board | Flash | RAM |
 |-------|-------|-----|
-| Arduino Uno (ATmega328P) | 22,424 B / 32,256 B (70%) | 877 B / 2,048 B (43%) |
-| Arduino Mega 2560 | 23,476 B / 253,952 B (9%) | 877 B / 8,192 B (11%) |
-| ESP32-DevKit | 296,533 B / 1,310,720 B (23%) | 22,208 B / 327,680 B (7%) |
-| NodeMCU v2 (ESP8266) | 282,747 B / 1,044,464 B (27%) | 28,968 B / 81,920 B (35%) |
-| Blue Pill (STM32F103C8T6) | 32,424 B / 65,536 B (49%) | 2,764 B / 20,480 B (14%) |
+| Arduino Uno (ATmega328P) | 24,688 B / 32,256 B (77%) | 891 B / 2,048 B (44%) |
+| Arduino Mega 2560 | 25,794 B / 253,952 B (10%) | 891 B / 8,192 B (11%) |
+| ESP32-DevKit | 297,853 B / 1,310,720 B (23%) | 22,232 B / 327,680 B (7%) |
+| NodeMCU v2 (ESP8266) | 284,143 B / 1,044,464 B (27%) | 28,988 B / 81,920 B (35%) |
+| Blue Pill (STM32F103C8T6) | 34,940 B / 65,536 B (53%) | 2,788 B / 20,480 B (14%) |
 
 ESP flash totals include the full Arduino framework (WiFi stack, OS); the library itself adds a few KB on top of a bare sketch.
 
@@ -840,7 +843,7 @@ Using this library in commercial products or services is strictly prohibited wit
 
 For commercial licensing, custom integration, volume pricing, or OEM arrangements, please contact:
 
-**jaroslav@vazac.eu**
+**kecup@vazac.eu**
 
 ---
 
